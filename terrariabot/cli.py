@@ -27,9 +27,9 @@ def load_config() -> dict:
     password = input("Server password (можно пусто): ")
     version = input("Версия Terraria [1.4.5.5]: ").strip() or "1.4.5.5"
     cfg = {"host": host, "port": int(raw_port), "name": name, "password": password,
-           "game_version": version, "observe": True, "tick_rate": 10, "starter_kit": True}
+           "game_version": version, "observe": False, "tick_rate": 10}
     CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-    print("Настройки сохранены. Первый запуск — наблюдение; для управления используй --control.")
+    print("Настройки сохранены. Бот будет играть самостоятельно; для режима наблюдения используй --observe.")
     return cfg
 
 
@@ -41,7 +41,7 @@ def main() -> None:
     parser.add_argument("--password")
     parser.add_argument("--game-version")
     parser.add_argument("--observe", action="store_true", help="observe only; do not send movement")
-    parser.add_argument("--control", action="store_true", help="enable experimental AI movement")
+    parser.add_argument("--control", action="store_true", help="enable AI movement (default)")
     parser.add_argument("--tick-rate", type=int)
     args = parser.parse_args()
 
