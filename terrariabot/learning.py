@@ -27,7 +27,9 @@ class QLearning:
         row = self.q.setdefault(state, {})
         if random.random() < self.epsilon:
             return random.choice(actions)
-        return max(actions, key=lambda a: row.get(a, 0.0))
+        best = max(row.get(a, 0.0) for a in actions)
+        tied = [a for a in actions if row.get(a, 0.0) == best]
+        return random.choice(tied)
 
     def update(self, state: str, action: str, reward: float, next_state: str) -> None:
         current = self.q.setdefault(state, {}).get(action, 0.0)
