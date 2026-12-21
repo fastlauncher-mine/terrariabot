@@ -3,7 +3,7 @@
   "port": 7777,
   "name": "TerrariaBot",
   "password": "",
-  "protocol_version": "",
+  "game_version": "1.4.5.5",
   "observe": true,
   "tick_rate": 10
 }
