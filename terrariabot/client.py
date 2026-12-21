@@ -99,7 +99,8 @@ class TerrariaBot:
                     if pkt.velocity is not None:
                         self.velocity = pkt.velocity
             elif isinstance(pkt, terraria_packets.SyncNPC):
-                if pkt.life is None or pkt.life > 0:
+                # Only chase living NPCs that are actively targeting this player.
+                if (pkt.life is None or pkt.life > 0) and pkt.target == self.player.id:
                     self.npcs[pkt.npc_id] = (pkt.pos.x, pkt.pos.y, pkt.target)
                 else:
                     self.npcs.pop(pkt.npc_id, None)
