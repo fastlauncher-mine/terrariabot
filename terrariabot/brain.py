@@ -60,6 +60,7 @@ class Brain:
         self.ticks += 1
         key = self._state_key(state)
         region = self._region(state.x, state.y)
+        is_new_region = region not in self.visited_regions
         self.visited_regions.add(region)
 
         if self.last_state is not None:
@@ -70,7 +71,7 @@ class Brain:
                 reward -= 100.0
                 self.learner.end_episode()
             if region != self.last_region:
-                reward += 2.0 if region not in self.visited_regions else 0.25
+                reward += 2.0 if is_new_region else 0.25
             if state.loaded_tiles > self.last_tiles:
                 reward += min(2.0, (state.loaded_tiles - self.last_tiles) / 250.0)
             if self.last_position is not None:
