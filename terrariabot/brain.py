@@ -60,8 +60,9 @@ class Brain:
         self.ticks += 1
         key = self._state_key(state)
         region = self._region(state.x, state.y)
-        is_new_region = region not in self.visited_regions
-        self.visited_regions.add(region)
+        region_key = f"{region[0]}:{region[1]}"
+        is_new_region = region_key not in self.learner.explored_regions
+        self.learner.explored_regions.add(region_key)
 
         if self.last_state is not None:
             reward = 0.02
