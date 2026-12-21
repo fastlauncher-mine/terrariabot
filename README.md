@@ -6,7 +6,9 @@
 
 ## Скачать EXE
 
-1. Открой GitHub → вкладка **Actions**.
+После успешной сборки прямой файл будет доступен здесь: [TerrariaBot.exe — latest release](https://github.com/fastlauncher-mine/terrariabot/releases/latest/download/TerrariaBot.exe).
+
+Если релиз ещё не появился, скачай artifact: открой GitHub → вкладка **Actions**.
 2. Выбери последний успешный запуск **Build Windows EXE**.
 3. Внизу страницы скачай artifact **TerrariaBot-Windows-x64**.
 4. Распакуй ZIP и запусти `TerrariaBot.exe`.
