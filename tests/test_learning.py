@@ -13,12 +13,14 @@ class LearningTests(unittest.TestCase):
             learner = QLearning(str(path), epsilon=0.1)
             learner.update("surface|safe", "right", 2.0, "surface|moving")
             learner.visits["surface|safe"] = 3
+            learner.explored_regions.add("2:4")
             learner.end_episode()
             learner.save()
 
             restored = QLearning(str(path))
             self.assertGreater(restored.q["surface|safe"]["right"], 0)
             self.assertEqual(restored.visits["surface|safe"], 3)
+            self.assertIn("2:4", restored.explored_regions)
             self.assertEqual(restored.episodes, 1)
             self.assertEqual(restored.steps, 1)
 
