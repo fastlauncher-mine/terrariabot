@@ -28,7 +28,6 @@ class ClientConfig:
     game_version: str = "1.4.5.5"
     observe: bool = True
     tick_rate: int = 10
-    starter_kit: bool = True
 
 
 class TerrariaBot:
@@ -73,8 +72,6 @@ class TerrariaBot:
                     self.client.world.spawn_x, self.client.world.spawn_y
                 )
             log.info("Connected. Player slot: %s", self.player.id)
-            if self.config.starter_kit:
-                await self._send_starter_kit()
             self._packet_task = asyncio.create_task(self._read_server_packets())
             try:
                 while self.client.client.running:
@@ -90,26 +87,6 @@ class TerrariaBot:
                     except asyncio.CancelledError:
                         pass
         log.info("Disconnected.")
-
-    async def _send_starter_kit(self) -> None:
-        """Give the bot a basic vanilla-style starting loadout if the server accepts it."""
-        starter_items = (
-            (0, 3507, 1),   # Copper Shortsword
-            (1, 3509, 1),   # Copper Pickaxe
-            (2, 3506, 1),   # Copper Axe
-            (3, 8, 99),     # Torches
-        )
-        for slot_id, item_netid, stack in starter_items:
-            await self.client.client.send(
-                terraria_packets.SyncEquipment(
-                    player_id=self.player.id,
-                    slot_id=slot_id,
-                    stack=stack,
-                    prefix=0,
-                    item_netid=item_netid,
-                )
-            )
-        log.info("Sent basic starter equipment (if allowed by the server).")
 
     async def _read_server_packets(self) -> None:
         while self.client.client.running:
@@ -242,6 +219,8 @@ class TerrariaBot:
             world_width=int(self.client.world.max_tiles_x),
             world_height=int(self.client.world.max_tiles_y),
             npcs=self.npcs.copy(),
+            loaded_tiles=len(self.client.world.tiles),
+            grounded=self._grounded(self.position.x, self.position.y),
         )
         action = self.brain.decide(state)
         keys, pos, vel = self._step_physics(action)
