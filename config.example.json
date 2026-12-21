@@ -1,0 +1,9 @@
+{
+  "host": "127.0.0.1",
+  "port": 7777,
+  "name": "TerrariaBot",
+  "password": "",
+  "protocol_version": "",
+  "observe": true,
+  "tick_rate": 10
+}
