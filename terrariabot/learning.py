@@ -24,6 +24,7 @@ class QLearning:
         self.epsilon_decay = epsilon_decay
         self.q: dict[str, dict[str, float]] = {}
         self.visits: dict[str, int] = {}
+        self.explored_regions: set[str] = set()
         self.episodes = 0
         self.steps = 0
         self.load()
@@ -37,12 +38,14 @@ class QLearning:
                 return
             self.q = data.get("q", {})
             self.visits = data.get("visits", {})
+            self.explored_regions = set(data.get("explored_regions", []))
             self.episodes = int(data.get("episodes", 0))
             self.steps = int(data.get("steps", 0))
             self.epsilon = max(self.epsilon_min, float(data.get("epsilon", self.epsilon)))
         except (OSError, ValueError, TypeError, AttributeError):
             self.q = {}
             self.visits = {}
+            self.explored_regions = set()
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -50,6 +53,7 @@ class QLearning:
             "version": 2,
             "q": self.q,
             "visits": self.visits,
+            "explored_regions": sorted(self.explored_regions),
             "episodes": self.episodes,
             "steps": self.steps,
             "epsilon": self.epsilon,
