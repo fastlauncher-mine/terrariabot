@@ -155,8 +155,8 @@ class TerrariaClient:
             width, height, sx, sy = struct.unpack_from("<hhhh", data, 6)
             self.session.world_width, self.session.world_height = width, height
             self.session.spawn_x, self.session.spawn_y = sx, sy
-            world_id = struct.unpack_from("<i", data, 14)[0]
-            name, _ = read_string(data, 18)
+            world_id = struct.unpack_from("<i", data, 18)[0]
+            name, _ = read_string(data, 22)
             self.session.world_name = name
             self.session.state.world_width, self.session.state.world_height = width, height
             log.debug("World ID: %d", world_id)
@@ -166,16 +166,16 @@ class TerrariaClient:
     def _parse_player_update(self, data: bytes) -> None:
         # Packet 13's stable prefix: player, flags, pulley/misc/sleep flags,
         # selected item, position X/Y, and optional velocity.
-        if len(data) < 19:
+        if len(data) < 22:
             return
         slot = data[0]
         if self.session.player_id is not None and slot != self.session.player_id:
             return
         try:
-            x, y = struct.unpack_from("<ff", data, 5)
+            x, y = struct.unpack_from("<ff", data, 6)
             self.session.state.x, self.session.state.y = x, y
-            if len(data) >= 27:
-                self.session.state.vx, self.session.state.vy = struct.unpack_from("<ff", data, 13)
+            if len(data) >= 30:
+                self.session.state.vx, self.session.state.vy = struct.unpack_from("<ff", data, 14)
         except struct.error:
             pass
 
