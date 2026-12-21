@@ -4,6 +4,6 @@
   "name": "TerrariaBot",
   "password": "",
   "game_version": "1.4.5.5",
-  "observe": true,
+  "observe": false,
   "tick_rate": 10
 }
