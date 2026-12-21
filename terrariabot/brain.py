@@ -31,7 +31,6 @@ class Brain:
         self.last_hp = 100
         self.last_position: tuple[float, float] | None = None
         self.last_region: tuple[int, int] | None = None
-        self.visited_regions: set[tuple[int, int]] = set()
         self.ticks = 0
         self.patrol_direction = 1
         self.last_npc_count = 0
