@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
 from dataclasses import dataclass
 
 try:
@@ -49,7 +48,6 @@ class TerrariaBot:
         self.velocity = Vec2(0.0, 0.0)
         self.npcs: dict[int, tuple[float, float, int]] = {}
         self._packet_task: asyncio.Task | None = None
-        self._last_hp = 100
         self._ticks = 0
 
     @staticmethod
@@ -63,10 +61,16 @@ class TerrariaBot:
         return parts
 
     async def run(self) -> None:
-        version = self._parse_version(self.config.game_version)
         log.info("Connecting to %s:%s using Terraria %s ...",
                  self.config.host, self.config.port, self.config.game_version)
         async with self.client:
+            current_pos = getattr(self.player, "position", None)
+            if current_pos is not None:
+                self.position = current_pos
+            elif self.client.world.max_tiles_x and self.client.world.max_tiles_y:
+                self.position = Vec2.from_tile_pos(
+                    self.client.world.spawn_x, self.client.world.spawn_y
+                )
             log.info("Connected. Player slot: %s", self.player.id)
             self._packet_task = asyncio.create_task(self._read_server_packets())
             try:
@@ -118,54 +122,77 @@ class TerrariaBot:
         height = float(getattr(self.player, "height", 42))
         width = float(getattr(self.player, "width", 20))
         foot_y = y + height + 1
-        return (self._solid_at(x + 3, foot_y) or
-                self._solid_at(x + width / 2, foot_y) or
-                self._solid_at(x + width - 3, foot_y))
+        return (
+            self._solid_at(x + 3, foot_y)
+            or self._solid_at(x + width / 2, foot_y)
+            or self._solid_at(x + width - 3, foot_y)
+        )
 
     def _step_physics(self, action: str) -> tuple[int, Vec2, Vec2]:
-        """Small local physics approximation, corrected by server player updates."""
-        dt = 1.0 / max(1, min(self.config.tick_rate, 20))
+        """Approximate Terraria movement between server corrections."""
+        rate = max(1, min(self.config.tick_rate, 20))
+        frames = max(1, round(60 / rate))
         x, y = self.position.x, self.position.y
         vx, vy = self.velocity.x, self.velocity.y
         width = float(getattr(self.player, "width", 20))
         height = float(getattr(self.player, "height", 42))
 
-        direction = -1 if action in ("left", "jump_left") else 1 if action in ("right", "jump_right") else 0
-        if direction:
-            vx = direction * 3.2
-        else:
-            vx *= 0.72
+        direction = (
+            -1 if action in ("left", "jump_left")
+            else 1 if action in ("right", "jump_right")
+            else 0
+        )
+        if action == "attack" and self.npcs:
+            nearest = min(
+                self.npcs.values(),
+                key=lambda n: (n[0] - x) ** 2 + (n[1] - y) ** 2,
+            )
+            direction = 1 if nearest[0] >= x else -1
 
-        grounded = self._grounded(x, y)
-        if action in ("jump_left", "jump_right") and grounded:
-            vy = -6.2
+        jump_requested = action in ("jump_left", "jump_right")
+        for _ in range(frames):
+            if direction:
+                vx = direction * 3.2 if action != "attack" else 0.0
+            else:
+                vx *= 0.82
 
-        # Detect a wall at chest height and jump only when grounded.
-        if direction:
-            edge_x = x + width + 2 if direction > 0 else x - 2
-            if self._solid_at(edge_x, y + height * 0.55) and grounded:
+            grounded = self._grounded(x, y)
+            if jump_requested and grounded:
                 vy = -6.2
+                jump_requested = False
 
-        candidate_x = x + vx
-        side_x = candidate_x + width if vx > 0 else candidate_x
-        if vx and (self._solid_at(side_x, y + 5) or self._solid_at(side_x, y + height - 5)):
-            vx = 0.0
-        else:
-            x = candidate_x
+            if direction and action != "attack":
+                edge_x = x + width + 2 if direction > 0 else x - 2
+                if self._solid_at(edge_x, y + height * 0.55) and grounded:
+                    vy = -6.2
 
-        vy = min(10.0, vy + 0.32)
-        candidate_y = y + vy
-        if vy >= 0 and (self._solid_at(x + 3, candidate_y + height) or
-                        self._solid_at(x + width - 3, candidate_y + height)):
-            tile_y = int((candidate_y + height) // 16)
-            y = tile_y * 16 - height
-            vy = 0.0
-        elif vy < 0 and (self._solid_at(x + 3, candidate_y) or
-                         self._solid_at(x + width - 3, candidate_y)):
-            y = (int(candidate_y // 16) + 1) * 16
-            vy = 0.0
-        else:
-            y = candidate_y
+            candidate_x = x + vx
+            side_x = candidate_x + width if vx > 0 else candidate_x
+            if vx and (
+                self._solid_at(side_x, y + 5)
+                or self._solid_at(side_x, y + height - 5)
+            ):
+                vx = 0.0
+            else:
+                x = candidate_x
+
+            vy = min(10.0, vy + 0.32)
+            candidate_y = y + vy
+            if vy >= 0 and (
+                self._solid_at(x + 3, candidate_y + height)
+                or self._solid_at(x + width - 3, candidate_y + height)
+            ):
+                tile_y = int((candidate_y + height) // 16)
+                y = tile_y * 16 - height
+                vy = 0.0
+            elif vy < 0 and (
+                self._solid_at(x + 3, candidate_y)
+                or self._solid_at(x + width - 3, candidate_y)
+            ):
+                y = (int(candidate_y // 16) + 1) * 16
+                vy = 0.0
+            else:
+                y = candidate_y
 
         keys = 0
         if action in ("left", "jump_left"):
@@ -208,6 +235,8 @@ class TerrariaBot:
         self.player.position, self.player.velocity = pos, vel
         self._ticks += 1
         if self._ticks % 50 == 0:
-            log.info("AI tick %d | HP %d/%d | position %.1f, %.1f | action %s",
-                     self._ticks, state.hp, state.max_hp, pos.x, pos.y, action)
+            log.info(
+                "AI tick %d | HP %d/%d | position %.1f, %.1f | action %s",
+                self._ticks, state.hp, state.max_hp, pos.x, pos.y, action,
+            )
         await asyncio.sleep(1 / max(1, min(self.config.tick_rate, 20)))
