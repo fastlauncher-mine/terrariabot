@@ -56,8 +56,8 @@ class TerrariaBot:
             parts = tuple(int(part) for part in value.strip().split("."))
         except ValueError as exc:
             raise ValueError("Game version must look like 1.4.5.5") from exc
-        if len(parts) not in (3, 4):
-            raise ValueError("Game version must have 3 or 4 numeric parts, e.g. 1.4.5.5")
+        if len(parts) != 4:
+            raise ValueError("Game version must have 4 numeric parts, e.g. 1.4.5.5")
         return parts
 
     async def run(self) -> None:
