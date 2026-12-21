@@ -1,19 +1,21 @@
-"""Experimental Terraria multiplayer protocol client.
-
-This implements a limited vanilla login path and basic player updates.
-It is not yet a full game client: world tile sections and collision physics
-are not decoded, so autonomous movement must be treated as experimental.
-"""
+"""AI wrapper around the Terrex vanilla Terraria protocol client."""
 from __future__ import annotations
 
 import asyncio
 import logging
-import struct
-import uuid
-from dataclasses import dataclass, field
+import math
+from dataclasses import dataclass
+
+try:
+    from terrex import Terrex as ProtocolClient
+    from terrex import packet as terraria_packets
+    from terrex.net.structure.vec2 import Vec2
+    from terrex.net.structure.tile import tile_data
+    from terrex.player.player import Player
+except ImportError as exc:  # pragma: no cover - depends on installed package
+    raise RuntimeError("Missing dependency: install requirements.txt (terrex==2.0.1).") from exc
 
 from .brain import Brain, WorldState
-from .protocol import packet, read_packet, read_string, write_string
 
 log = logging.getLogger("terrariabot")
 
@@ -24,206 +26,188 @@ class ClientConfig:
     port: int = 7777
     name: str = "TerrariaBot"
     password: str = ""
-    protocol_version: str = ""
+    game_version: str = "1.4.5.5"
     observe: bool = True
     tick_rate: int = 10
 
 
-@dataclass
-class Session:
-    player_id: int | None = None
-    connected: bool = False
-    spawned: bool = False
-    world_name: str = ""
-    world_width: int = 0
-    world_height: int = 0
-    spawn_x: int = 0
-    spawn_y: int = 0
-    state: WorldState = field(default_factory=WorldState)
+class TerrariaBot:
+    """Connects as a real Terraria multiplayer client, without keyboard/mouse emulation."""
 
-
-class TerrariaClient:
     def __init__(self, config: ClientConfig, brain: Brain) -> None:
-        self.config, self.brain = config, brain
-        self.session = Session()
-        self.reader: asyncio.StreamReader | None = None
-        self.writer: asyncio.StreamWriter | None = None
-        self.stop_event = asyncio.Event()
-        self.client_uuid = uuid.uuid4().bytes
-        self._last_control = 0
-
-    async def send(self, packet_id: int, payload: bytes = b"") -> None:
-        if not self.writer:
-            raise ConnectionError("Not connected")
-        self.writer.write(packet(packet_id, payload))
-        await self.writer.drain()
-
-    async def connect(self) -> None:
-        if not self.config.protocol_version:
-            raise ValueError("Protocol version is required. Set it to the server's exact Terraria release string.")
-        log.info("Connecting to %s:%s ...", self.config.host, self.config.port)
-        self.reader, self.writer = await asyncio.wait_for(
-            asyncio.open_connection(self.config.host, self.config.port), timeout=12
+        self.config = config
+        self.brain = brain
+        self.player = Player(name=config.name[:20])
+        self.client = ProtocolClient(
+            config.host,
+            config.port,
+            server_password=config.password,
+            version=self._parse_version(config.game_version),
+            player=self.player,
         )
-        await self.send(1, write_string(self.config.protocol_version))
-        log.info("Connect request sent (%s).", self.config.protocol_version)
+        self.position = Vec2(0.0, 0.0)
+        self.velocity = Vec2(0.0, 0.0)
+        self.npcs: dict[int, tuple[float, float, int]] = {}
+        self._packet_task: asyncio.Task | None = None
+        self._last_hp = 100
+        self._ticks = 0
+
+    @staticmethod
+    def _parse_version(value: str) -> tuple[int, ...]:
+        try:
+            parts = tuple(int(part) for part in value.strip().split("."))
+        except ValueError as exc:
+            raise ValueError("Game version must look like 1.4.5.5") from exc
+        if len(parts) not in (3, 4):
+            raise ValueError("Game version must have 3 or 4 numeric parts, e.g. 1.4.5.5")
+        return parts
 
     async def run(self) -> None:
-        await self.connect()
-        try:
-            while not self.stop_event.is_set():
-                try:
-                    pkt = await asyncio.wait_for(read_packet(self.reader), timeout=0.25)
-                except asyncio.TimeoutError:
-                    if self.session.spawned and not self.config.observe:
+        version = self._parse_version(self.config.game_version)
+        log.info("Connecting to %s:%s using Terraria %s ...",
+                 self.config.host, self.config.port, self.config.game_version)
+        async with self.client:
+            log.info("Connected. Player slot: %s", self.player.id)
+            self._packet_task = asyncio.create_task(self._read_server_packets())
+            try:
+                while self.client.client.running:
+                    if self.player.logged_in and not self.config.observe:
                         await self.control_tick()
-                    continue
-                await self.handle(pkt.packet_id, pkt.payload)
-                if self.session.spawned and not self.config.observe:
-                    await self.control_tick()
-        finally:
-            await self.close()
+                    else:
+                        await asyncio.sleep(0.1)
+            finally:
+                if self._packet_task:
+                    self._packet_task.cancel()
+                    try:
+                        await self._packet_task
+                    except asyncio.CancelledError:
+                        pass
+        log.info("Disconnected.")
 
-    async def handle(self, pid: int, data: bytes) -> None:
-        if pid == 2:
-            reason = data.decode("utf-8", errors="replace")
-            log.error("Server disconnected: %s", reason)
-            self.stop_event.set()
-        elif pid == 3:
-            if not data:
-                raise ValueError("Malformed Set User Slot packet")
-            self.session.player_id = data[0]
-            log.info("Server assigned player slot %d.", data[0])
-            await self.send_player_profile()
-        elif pid == 37:
-            await self.send(38, write_string(self.config.password))
-        elif pid == 7:
-            self._parse_world_info(data)
-            log.info("World: %s (%dx%d), spawn %d,%d",
-                     self.session.world_name, self.session.world_width,
-                     self.session.world_height, self.session.spawn_x, self.session.spawn_y)
-            await self.send(8, struct.pack("<ii", self.session.spawn_x, self.session.spawn_y))
-        elif pid == 49:
-            if not self.session.spawned:
-                x, y = self.session.spawn_x * 16.0, self.session.spawn_y * 16.0
-                await self.send(12, struct.pack("<Bhhhh i B", self.session.player_id or 0,
-                                                self.session.spawn_x, self.session.spawn_y,
-                                                0, 0, 0, 1))
-                self.session.spawned = True
-                self.session.connected = True
-                self.session.state.x, self.session.state.y = x, y
-                log.info("Spawn handshake sent. Bot session is active.")
-        elif pid == 13:
-            self._parse_player_update(data)
-        elif pid == 16 and len(data) >= 5:
-            _, hp, max_hp = struct.unpack_from("<Bhh", data)
-            self.session.state.hp, self.session.state.max_hp = hp, max_hp
-        elif pid == 23:
-            self._parse_npc(data)
-        elif pid == 9:
-            log.info("Server: %s", data.hex(" "))
-        elif pid == 10:
-            # Tile sections are currently skipped safely; they are length-framed.
-            log.debug("Received tile section (%d bytes; map decoder pending).", len(data))
-        elif pid == 50:
-            log.debug("Received player buffs.")
+    async def _read_server_packets(self) -> None:
+        while self.client.client.running:
+            pkt = await self.client.client.recv()
+            if pkt is None:
+                continue
+            if isinstance(pkt, terraria_packets.PlayerControls):
+                if pkt.player_id == self.player.id:
+                    self.position = pkt.world_position
+                    if pkt.velocity is not None:
+                        self.velocity = pkt.velocity
+            elif isinstance(pkt, terraria_packets.SyncNPC):
+                if pkt.life is None or pkt.life > 0:
+                    self.npcs[pkt.npc_id] = (pkt.pos.x, pkt.pos.y, pkt.target)
+                else:
+                    self.npcs.pop(pkt.npc_id, None)
+            elif isinstance(pkt, terraria_packets.PlayerLifeMana):
+                if pkt.player_id == self.player.id:
+                    self.player.currHP = pkt.hp
+                    self.player.maxHP = pkt.max_hp
 
-    async def send_player_profile(self) -> None:
-        slot = self.session.player_id or 0
-        # Default softcore character, neutral colours and appearance.
-        info = bytearray((slot, 0, 0))
-        info += write_string(self.config.name[:20])
-        info += bytes((0, 0, 0, 0))
-        info += bytes((180, 180, 180, 220, 180, 150, 100, 100, 80, 120, 80, 60, 120, 80, 60, 80, 60, 40, 100, 80, 60))
-        info += bytes((1, 0, 0))
-        await self.send(4, bytes(info))
-        await self.send(68, self.client_uuid)
-        await self.send(16, struct.pack("<Bhh", slot, 100, 100))
-        await self.send(42, struct.pack("<Bhh", slot, 20, 20))
-        await self.send(50, struct.pack("<B", slot) + bytes(88))
-        # Send a conservative empty inventory for the initial sync.
-        for index in range(59):
-            await self.send(5, struct.pack("<BhhBh", slot, index, 0, 0, 0))
-        await self.send(6)
-
-    def _parse_world_info(self, data: bytes) -> None:
-        # The stable prefix contains world time/flags/moon, dimensions and spawn.
-        if len(data) < 21:
-            log.warning("World info packet is shorter than expected (%d bytes).", len(data))
-            return
+    def _solid_at(self, pixel_x: float, pixel_y: float) -> bool:
+        tx, ty = int(pixel_x // 16), int(pixel_y // 16)
+        tile = self.client.world.tiles.get(tx, ty)
+        if tile is None or not tile.active:
+            return False
         try:
-            width, height, sx, sy = struct.unpack_from("<hhhh", data, 6)
-            self.session.world_width, self.session.world_height = width, height
-            self.session.spawn_x, self.session.spawn_y = sx, sy
-            world_id = struct.unpack_from("<i", data, 18)[0]
-            name, _ = read_string(data, 22)
-            self.session.world_name = name
-            self.session.state.world_width, self.session.state.world_height = width, height
-            log.debug("World ID: %d", world_id)
-        except (ValueError, struct.error) as exc:
-            log.warning("Could not parse world info: %s", exc)
+            return bool(tile_data.tileSolid[tile.type])
+        except (IndexError, TypeError):
+            return False
 
-    def _parse_player_update(self, data: bytes) -> None:
-        # Packet 13's stable prefix: player, flags, pulley/misc/sleep flags,
-        # selected item, position X/Y, and optional velocity.
-        if len(data) < 22:
-            return
-        slot = data[0]
-        if self.session.player_id is not None and slot != self.session.player_id:
-            return
-        try:
-            x, y = struct.unpack_from("<ff", data, 6)
-            self.session.state.x, self.session.state.y = x, y
-            if len(data) >= 30:
-                self.session.state.vx, self.session.state.vy = struct.unpack_from("<ff", data, 14)
-        except struct.error:
-            pass
+    def _grounded(self, x: float, y: float) -> bool:
+        height = float(getattr(self.player, "height", 42))
+        width = float(getattr(self.player, "width", 20))
+        foot_y = y + height + 1
+        return (self._solid_at(x + 3, foot_y) or
+                self._solid_at(x + width / 2, foot_y) or
+                self._solid_at(x + width - 3, foot_y))
 
-    def _parse_npc(self, data: bytes) -> None:
-        # Partial Entity Update parser; AI flags make the full structure variable.
-        if len(data) < 22:
-            return
-        try:
-            npc_id = struct.unpack_from("<h", data, 0)[0]
-            x, y, vx, vy = struct.unpack_from("<ffff", data, 2)
-            target = struct.unpack_from("<H", data, 18)[0]
-            if self.session.state.npcs is None:
-                self.session.state.npcs = {}
-            self.session.state.npcs[npc_id] = (x, y, target)
-        except struct.error:
-            return
+    def _step_physics(self, action: str) -> tuple[int, Vec2, Vec2]:
+        """Small local physics approximation, corrected by server player updates."""
+        dt = 1.0 / max(1, min(self.config.tick_rate, 20))
+        x, y = self.position.x, self.position.y
+        vx, vy = self.velocity.x, self.velocity.y
+        width = float(getattr(self.player, "width", 20))
+        height = float(getattr(self.player, "height", 42))
+
+        direction = -1 if action in ("left", "jump_left") else 1 if action in ("right", "jump_right") else 0
+        if direction:
+            vx = direction * 3.2
+        else:
+            vx *= 0.72
+
+        grounded = self._grounded(x, y)
+        if action in ("jump_left", "jump_right") and grounded:
+            vy = -6.2
+
+        # Detect a wall at chest height and jump only when grounded.
+        if direction:
+            edge_x = x + width + 2 if direction > 0 else x - 2
+            if self._solid_at(edge_x, y + height * 0.55) and grounded:
+                vy = -6.2
+
+        candidate_x = x + vx
+        side_x = candidate_x + width if vx > 0 else candidate_x
+        if vx and (self._solid_at(side_x, y + 5) or self._solid_at(side_x, y + height - 5)):
+            vx = 0.0
+        else:
+            x = candidate_x
+
+        vy = min(10.0, vy + 0.32)
+        candidate_y = y + vy
+        if vy >= 0 and (self._solid_at(x + 3, candidate_y + height) or
+                        self._solid_at(x + width - 3, candidate_y + height)):
+            tile_y = int((candidate_y + height) // 16)
+            y = tile_y * 16 - height
+            vy = 0.0
+        elif vy < 0 and (self._solid_at(x + 3, candidate_y) or
+                         self._solid_at(x + width - 3, candidate_y)):
+            y = (int(candidate_y // 16) + 1) * 16
+            vy = 0.0
+        else:
+            y = candidate_y
+
+        keys = 0
+        if action in ("left", "jump_left"):
+            keys |= 1 << 2
+        if action in ("right", "jump_right"):
+            keys |= 1 << 3
+        if action in ("jump_left", "jump_right") or vy < 0:
+            keys |= 1 << 4
+        if action == "attack":
+            keys |= 1 << 5
+        if direction > 0:
+            keys |= 1 << 6
+
+        return keys, Vec2(x, y), Vec2(vx, vy)
 
     async def control_tick(self) -> None:
-        if self.config.observe or not self.session.spawned:
-            return
-        action = self.brain.decide(self.session.state)
-        flags = 0
-        if action in ("left", "jump_left"):
-            flags |= 1 << 2
-        if action in ("right", "jump_right"):
-            flags |= 1 << 3
-        if action in ("jump_left", "jump_right"):
-            flags |= 1 << 4
-        if action == "attack":
-            flags |= 1 << 5
-        direction = 1 if flags & (1 << 3) else 0
-        flags |= direction << 6
-        # This is a conservative input packet. The server remains authoritative;
-        # precise client-side physics and tile collision are not implemented yet.
-        pulley_flags = 1 << 2  # include velocity fields
-        payload = struct.pack("<BBBBB Bffff", self.session.player_id or 0,
-                              flags, pulley_flags, 0, 0, 0,
-                              self.session.state.x, self.session.state.y,
-                              self.session.state.vx, self.session.state.vy)
-        await self.send(13, payload)
-        self._last_control += 1
+        state = WorldState(
+            x=self.position.x,
+            y=self.position.y,
+            vx=self.velocity.x,
+            vy=self.velocity.y,
+            hp=int(self.player.currHP),
+            max_hp=int(self.player.maxHP),
+            world_width=int(self.client.world.max_tiles_x),
+            world_height=int(self.client.world.max_tiles_y),
+            npcs=self.npcs.copy(),
+        )
+        action = self.brain.decide(state)
+        keys, pos, vel = self._step_physics(action)
+        await self.client.client.send(
+            terraria_packets.PlayerControls(
+                player_id=self.player.id,
+                keys=keys,
+                pos=pos,
+                vel=vel,
+                selected_item=0,
+            )
+        )
+        self.position, self.velocity = pos, vel
+        self.player.position, self.player.velocity = pos, vel
+        self._ticks += 1
+        if self._ticks % 50 == 0:
+            log.info("AI tick %d | HP %d/%d | position %.1f, %.1f | action %s",
+                     self._ticks, state.hp, state.max_hp, pos.x, pos.y, action)
         await asyncio.sleep(1 / max(1, min(self.config.tick_rate, 20)))
-
-    async def close(self) -> None:
-        if self.writer:
-            try:
-                self.writer.close()
-                await self.writer.wait_closed()
-            except Exception:
-                pass
-            self.writer = None
