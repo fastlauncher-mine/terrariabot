@@ -5,6 +5,5 @@
   "password": "",
   "game_version": "1.4.5.5",
   "observe": true,
-  "tick_rate": 10,
-  "starter_kit": true
+  "tick_rate": 10
 }
