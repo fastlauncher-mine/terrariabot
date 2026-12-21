@@ -9,3 +9,4 @@ config.json
 *.db
 *.log
 .env
+terrariabot_memory.json
